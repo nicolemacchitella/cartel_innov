@@ -1,0 +1,145 @@
+"""Replay changes_v12_batchNN.xlsx files onto a copy of v12 and write two review workbooks (never touches data/raw).
+
+Usage: python -I src/review_preview.py <changes1.xlsx> [<changes2.xlsx> ...]
+Writes, next to the last changes file:
+  v12_reviewed_<tag>_highlight.xlsx  every change coloured, old value + reason in a cell comment,
+                                    plus sheets 'changelog' (one row per change) and 'deleted_rows'
+  v12_reviewed_<tag>_clean.xlsx      same content, no colours or comments (copy sheets/rows from here)
+Colours: yellow = edited cell, green = added row, orange = entity_id / liable_via changed by retired_ids.
+All edits of all batches are keyed on v12 rows, so they are applied first, then deletes, then adds, then retired IDs.
+Types follow v12: dates as Excel dates (yyyy-mm-dd), 0/1 flags and amounts as numbers.
+"""
+import sys, os, re, datetime as dt, warnings
+from copy import copy
+import openpyxl
+from openpyxl.styles import PatternFill, Font
+from openpyxl.comments import Comment
+import pandas as pd
+
+warnings.filterwarnings("ignore")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+WB = os.path.join(ROOT, "data/raw/cartel/manual/cartel_manual_v12.xlsx")
+SHEETS = ["cases", "decisions", "infringements", "nace", "scope", "undertakings", "entities"]
+YEL, GRN, ORA, RED = (PatternFill("solid", fgColor=c) for c in ("FFF2A8", "C6EFCE", "FFD8A8", "FFC7CE"))
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}( 00:00:00)?$")
+NUM_RE = re.compile(r"^-?\d+(\.\d+)?$")
+
+files = [os.path.abspath(f) for f in sys.argv[1:]]
+assert files, __doc__
+out_dir = os.path.dirname(files[-1])
+assert not os.path.normcase(out_dir).startswith(os.path.normcase(os.path.join(ROOT, "data", "raw"))), "never write into data/raw"
+tag = "_".join(re.search(r"batch(\d+)", os.path.basename(f)).group(0) for f in files) if len(files) < 4 else f"batch01-{re.search(r'batch(\d+)', files[-1]).group(1)}"
+
+wb = openpyxl.load_workbook(WB)
+hdr = {s: {c.value: i + 1 for i, c in enumerate(wb[s][1]) if c.value} for s in SHEETS}
+def last_row(ws):
+    r = ws.max_row
+    while r > 1 and all(c.value in (None, "") for c in ws[r]): r -= 1
+    return r
+nrows = {s: last_row(wb[s]) for s in SHEETS}
+# column kinds from the existing v12 values
+kind = {}
+for s in SHEETS:
+    ws = wb[s]
+    for col, j in hdr[s].items():
+        vals = [ws.cell(r, j).value for r in range(2, nrows[s] + 1)]
+        vals = [v for v in vals if v not in (None, "")]
+        if vals and sum(isinstance(v, dt.datetime) for v in vals) > len(vals) / 2: kind[s, col] = "date"
+        elif vals and sum(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals) > len(vals) / 2: kind[s, col] = "num"
+        else: kind[s, col] = "text"
+fmt = {}
+for s in SHEETS:
+    for col, j in hdr[s].items():
+        c = wb[s].cell(2, j); fmt[s, col] = (c.number_format, copy(c.font), copy(c.alignment))
+
+def conv(s, col, v):
+    if v is None or (isinstance(v, float) and pd.isna(v)): return None
+    v = str(v).strip()
+    if v == "": return None
+    k = kind.get((s, col), "text")
+    if k == "date" and DATE_RE.match(v): return dt.datetime.strptime(v[:10], "%Y-%m-%d")
+    if k == "num" and NUM_RE.match(v):
+        f = float(v); return int(f) if f.is_integer() else f
+    return v
+def show(v):
+    if isinstance(v, dt.datetime): return v.strftime("%Y-%m-%d")
+    return "" if v is None else str(v)
+
+log, marks, dels, adds, retired = [], [], {s: [] for s in SHEETS}, {s: [] for s in SHEETS}, {}
+for f in files:
+    b = os.path.basename(f)
+    ch = pd.read_excel(f, sheet_name=None, dtype=str)
+    for _, r in ch["edits"].iterrows():
+        s, row, col = r.sheet, int(r.xlsx_row), r.column
+        c = wb[s].cell(row, hdr[s][col])
+        old = c.value
+        c.value = conv(s, col, r.new_value)
+        if kind[s, col] == "date" and isinstance(c.value, dt.datetime): c.number_format = fmt[s, col][0]
+        marks.append((s, row, col, YEL, f"was: {show(old) or '(blank)'}\n{r.reason} [{r.decision_ref}] ({b})"))
+        log.append([b, "edit", s, r.key, col, show(old), show(c.value), r.reason, r.decision_ref])
+    for s in SHEETS:
+        if f"delete_{s}" in ch:
+            for _, r in ch[f"delete_{s}"].iterrows():
+                dels[s].append((int(r.xlsx_row), r.reason, b)); log.append([b, "delete", s, r.key, "", "", "", r.reason, r.decision_ref])
+        if f"add_{s}" in ch:
+            for _, r in ch[f"add_{s}"].iterrows():
+                adds[s].append((r, b)); log.append([b, "add", s, "", "", "", "", r.get("_reason"), r.get("_decision_ref")])
+    if "retired_ids" in ch:
+        for _, r in ch["retired_ids"].iterrows(): retired[r.retired_id] = (r.surviving_id, b)
+
+# deleted rows: keep a copy, then remove (bottom-up so v12 row numbers stay valid)
+delsheet = []
+for s in SHEETS:
+    ws = wb[s]
+    for row, reason, b in sorted(dels[s], reverse=True):
+        delsheet.append([s, row, reason, b] + [show(ws.cell(row, j).value) for j in range(1, len(hdr[s]) + 1)])
+        ws.delete_rows(row)
+        nrows[s] -= 1
+        marks = [(ms, mr - (1 if ms == s and mr > row else 0), mc, fl, cm) for ms, mr, mc, fl, cm in marks if not (ms == s and mr == row)]
+# added rows at the end of each sheet
+for s in SHEETS:
+    ws = wb[s]
+    for r, b in adds[s]:
+        nrows[s] += 1; row = nrows[s]
+        for col, j in hdr[s].items():
+            c = ws.cell(row, j, conv(s, col, r.get(col)))
+            c.number_format, c.font, c.alignment = (copy(x) for x in fmt[s, col])
+            marks.append((s, row, col, GRN, None))
+        marks.append((s, row, list(hdr[s])[0], GRN, f"added row\n{r.get('_reason')} [{r.get('_decision_ref')}] ({b})"))
+# retired IDs (entity_id and liable_via, every case)
+ws = wb["entities"]; je, jl = hdr["entities"]["entity_id"], hdr["entities"]["liable_via"]
+for row in range(2, nrows["entities"] + 1):
+    v = ws.cell(row, je).value
+    if v in retired:
+        ws.cell(row, je).value = retired[v][0]
+        marks.append(("entities", row, "entity_id", ORA, f"was: {v} (retired -> {retired[v][0]}, {retired[v][1]})"))
+    lv = ws.cell(row, jl).value
+    if lv and any(t.strip() in retired for t in str(lv).split(";")):
+        new = ";".join(retired.get(t.strip(), (t.strip(),))[0] for t in str(lv).split(";"))
+        ws.cell(row, jl).value = new
+        marks.append(("entities", row, "liable_via", ORA, f"was: {lv} (retired IDs)"))
+
+# clean copy first, then the highlighted one
+base = os.path.join(out_dir, f"v12_reviewed_{tag}")
+wb.save(base + "_clean.xlsx")
+for s, row, col, fill, cm in marks:
+    c = wb[s].cell(row, hdr[s][col]); c.fill = fill
+    if cm: c.comment = Comment(cm[:1500], "review"); c.comment.width, c.comment.height = 420, 160
+lg = wb.create_sheet("changelog", 0)
+lg.append(["batch", "kind", "sheet", "key", "column", "old_value", "new_value", "reason", "decision_ref"])
+for r in log: lg.append(r)
+ds = wb.create_sheet("deleted_rows", 1)
+maxc = max(len(h) for h in hdr.values())
+ds.append(["sheet", "v12_row", "reason", "batch"] + [f"col{i}" for i in range(1, maxc + 1)])
+for r in delsheet:
+    ds.append(r)
+    for c in ds[ds.max_row]: c.fill = RED
+for w in (lg, ds):
+    w.freeze_panes = "A2"; w.auto_filter.ref = w.dimensions
+    for c in w[1]: c.font = Font(bold=True)
+for s in SHEETS:  # filter on all data sheets so changed rows can be filtered by colour
+    wb[s].auto_filter.ref = f"A1:{openpyxl.utils.get_column_letter(len(hdr[s]))}{nrows[s]}"
+wb.save(base + "_highlight.xlsx")
+print(base + "_highlight.xlsx"); print(base + "_clean.xlsx")
+print({s: nrows[s] - 1 for s in SHEETS}, "| edits", sum(1 for r in log if r[1] == "edit"), "| adds", sum(len(v) for v in adds.values()),
+      "| deletes", sum(len(v) for v in dels.values()), "| retired", len(retired))
