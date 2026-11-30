@@ -22,6 +22,9 @@ x = pd.read_excel(WB, sheet_name=None, dtype=str)
 SHEETS = ["cases", "decisions", "infringements", "nace", "scope", "undertakings", "entities"]
 for s in SHEETS:
     x[s] = x[s].where(x[s].notna(), None)
+# columns dropped in v13: treat as before (coded = 1 for every case, firm_exclude blank)
+if "coded" not in x["cases"]: x["cases"]["coded"] = "1"
+if "firm_exclude" not in x["entities"]: x["entities"]["firm_exclude"] = None
 cases, dec, inf, nace, scope, und, ent = (x[s] for s in SHEETS)
 
 F = []
