@@ -62,6 +62,16 @@ for s in SHEETS:
     for col, j in hdr[s].items():
         c = wb[s].cell(2, j); fmt[s, col] = (c.number_format, copy(c.font), copy(c.alignment))
 
+# net comparison with v12 (2026-11-30): remember every v12 cell and carry the v12 row number in a helper column
+TRACK = {s: max(hdr[s].values()) + 1 for s in SHEETS}
+orig = {s: {} for s in SHEETS}
+for s in SHEETS:
+    ws = wb[s]
+    for r_ in range(2, nrows[s] + 1):
+        orig[s][r_] = {col: ws.cell(r_, j).value for col, j in hdr[s].items()}
+        ws.cell(r_, TRACK[s], r_)
+reasons = {}
+
 def conv(s, col, v):
     if v is None or (isinstance(v, float) and pd.isna(v)): return None
     v = str(v).strip()
@@ -85,7 +95,8 @@ for f in files:
         old = c.value
         c.value = conv(s, col, r.new_value)
         if kind[s, col] == "date" and isinstance(c.value, dt.datetime): c.number_format = fmt[s, col][0]
-        marks.append((s, row, col, YEL, f"was: {show(old) or '(blank)'}\n{r.reason} [{r.decision_ref}] ({b})"))
+        ref_ = "" if pd.isna(r.decision_ref) else str(r.decision_ref)
+        reasons.setdefault((s, row, col), []).append(f"{r.reason} [{ref_}] ({b[:-5]})".replace(" []", ""))
         log.append([b, "edit", s, r.key, col, show(old), show(c.value), r.reason, r.decision_ref])
     for s in SHEETS:
         if f"delete_{s}" in ch:
@@ -158,6 +169,31 @@ for row in range(2, nrows["entities"] + 1):
         ws.cell(row, jl).value = new
         marks.append(("entities", row, "liable_via", ORA, f"was: {lv} (retired IDs)"))
 
+# net changes against v12: yellow only where the final value differs from v12
+def same(a, b):
+    if a in (None, "") and b in (None, ""): return True
+    return type(a) == type(b) and show(a) == show(b)
+orange = {(ms, mr, mc) for ms, mr, mc, fl, cm in marks if fl == ORA}
+net = []
+def rowkey(s, r_):
+    ws_ = wb[s]
+    return " | ".join(show(ws_.cell(r_, hdr[s][c]).value) for c in ["case_id", "infringement_id", "decision_id", "group_id", "entity_id", "nace_code", "ctry_iso", "start_date"] if c in hdr[s])
+for s in SHEETS:
+    ws = wb[s]
+    for r_ in range(2, nrows[s] + 1):
+        t = ws.cell(r_, TRACK[s]).value
+        if t is None: continue
+        for col, j in hdr[s].items():
+            new, old = ws.cell(r_, j).value, orig[s][t].get(col)
+            if same(new, old) or (s, r_, col) in orange: continue
+            why = reasons.get((s, t, col), [])[-1:]  # the edit that set the final value
+            oldtxt = (show(old) or "(blank)") + (" (stored as text)" if isinstance(old, str) and isinstance(new, dt.datetime) else "")
+            marks.append((s, r_, col, YEL, "v12: " + oldtxt + chr(10) + chr(10).join(why)))
+            net.append([s, rowkey(s, r_), r_, col, show(old), show(new), " / ".join(why)])
+for s in SHEETS:
+    for r_ in range(2, nrows[s] + 2): wb[s].cell(r_, TRACK[s]).value = None
+log_adds = [r for r in log if r[1] in ("add", "delete")]
+
 # clean copy first, then the highlighted one
 base = os.path.join(out_dir, f"v12_reviewed_{tag}")
 wb.save(base + "_clean.xlsx")
@@ -165,8 +201,9 @@ for s, row, col, fill, cm in marks:
     c = wb[s].cell(row, hdr[s][col]); c.fill = fill
     if cm: c.comment = Comment(cm[:1500], "review"); c.comment.width, c.comment.height = 420, 160
 lg = wb.create_sheet("changelog", 0)
-lg.append(["batch", "kind", "sheet", "key", "column", "old_value", "new_value", "reason", "decision_ref"])
-for r in log: lg.append(r)
+lg.append(["sheet", "row_key", "row_in_this_file", "column", "v12_value", "new_value", "reasons (batch)"])
+for r in net: lg.append(r)
+for r in log_adds: lg.append([r[2], r[3], "", f"({r[1]} row)", "", "", (f"{r[7]} [{r[8]}]" if isinstance(r[8], str) else str(r[7])) + f" ({r[0][:-5]})"])
 ds = wb.create_sheet("deleted_rows", 1)
 maxc = max(len(h) for h in hdr.values())
 ds.append(["sheet", "v12_row", "reason", "batch"] + [f"col{i}" for i in range(1, maxc + 1)])
@@ -180,5 +217,5 @@ for s in SHEETS:  # filter on all data sheets so changed rows can be filtered by
     wb[s].auto_filter.ref = f"A1:{openpyxl.utils.get_column_letter(len(hdr[s]))}{nrows[s]}"
 wb.save(base + "_highlight.xlsx")
 print(base + "_highlight.xlsx"); print(base + "_clean.xlsx")
-print({s: nrows[s] - 1 for s in SHEETS}, "| edits", sum(1 for r in log if r[1] == "edit"), "| adds", sum(len(v) for v in adds.values()),
+print({s: nrows[s] - 1 for s in SHEETS}, "| net changed cells", len(net), "| batch edits", sum(1 for r in log if r[1] == "edit"), "| adds", sum(len(v) for v in adds.values()),
       "| deletes", sum(len(v) for v in dels.values()), "| retired", len(retired))

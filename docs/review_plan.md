@@ -17,7 +17,7 @@ Review and double-check all 184 rows of the cases sheet in `D:\dev\cartel_innov\
 - `delete_<sheet>`: keys of rows to delete, with reason.
 - `retired_ids`: old entity_id -> surviving entity_id, reason (cumulative across batches).
 - `questions`: items needing Nicole's decision (no change made until answered).
-- Review copies (from 2026-11-23): `python -I src/review_preview.py changes_v12_batch01.xlsx [… batchNN]` replays all batches onto v12 and writes `v12_reviewed_<tag>_highlight.xlsx` (yellow = edited cell, green = added row, orange = retired ID; cell comments hold old value + reason; sheets `changelog` and `deleted_rows`) and `v12_reviewed_<tag>_clean.xlsx` (same content, no marks) for copying whole sheets. Each batch run is cumulative from v12.
+- Review copies (from 2026-11-23): `python -I src/review_preview.py changes_v12_batch01.xlsx [… batchNN]` replays all batches onto v12 and writes `v12_reviewed_<tag>_highlight.xlsx` (net comparison with v12 since 2026-11-30: yellow = cell whose final value differs from v12, comment = v12 value + the reason of the edit that set the final value; green = added row; orange = retired ID; `changelog` = one row per changed cell with v12 and final value, plus added/deleted rows; `deleted_rows`) and `v12_reviewed_<tag>_clean.xlsx` (same content, no marks) for copying whole sheets. Each batch run is cumulative from v12.
 
 ## Plan
 0. Baseline: v12 is the only source. Count rows per sheet, note coded vs uncoded cases; list which cases need full coding rather than review.
