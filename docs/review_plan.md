@@ -161,3 +161,9 @@ Review and double-check all 184 rows of the cases sheet in `D:\dev\cartel_innov\
 - end_type strictly by the codebook (ran until the decision = other_ec; ended right after a leniency application = leniency; ended after first Commission involvement without stated reason = unclear).
 - Pre-1996 self-disclosure: detect_type informant.
 - Kept excluded: AT.32450 (Art. 102 only, note added). AT.39966 duplicate of AT.38899 confirmed. Solvay E1337 retired into E1141; Danone, ABB and Resonac pairs stay separate.
+
+### Rulings of 2026-11-30
+- cases: new columns procedings_prec, leniency_prec, inspection_prec (day / month / year / approx), each right after its date. A month-only date is the first day of the month with precision month; no "day not stated" / "month only" note clauses.
+- leniency_date only when the decision (or a cited press release) states the application date; never a proxy (complement of an application, a meeting, a first contact). Otherwise blank with "leniency_date redacted" or "leniency_date not stated".
+- Every infringement has at least one conduct tag: if Art. 1 names no category (e.g. "market coordination"), the tags come from the conduct the decision describes, with a "conduct in recitals only" note.
+- Added rows are placed next to their own case / infringement / group (or where the case belongs in the cases-sheet order), not at the end of the sheet.

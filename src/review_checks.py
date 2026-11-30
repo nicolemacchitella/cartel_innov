@@ -71,7 +71,8 @@ ALLOWED = {c: set(lists[c].dropna()) for c in lists.columns}
 ALLOWED["yesno"] = {"0", "1"}
 ALLOWED["decision_type"] = ALLOWED["decision_type"] | {"repeal"}  # ruling 2026-11-24 (add to lists sheet)
 CAT = {  # sheet -> column -> list name
-    "cases": {"case_status": {"closed", "ongoing"}, "detect_type": "detect_type", "coded": "yesno"},
+    "cases": {"case_status": {"closed", "ongoing"}, "detect_type": "detect_type", "coded": "yesno",
+              "procedings_prec": "prec", "leniency_prec": "prec", "inspection_prec": "prec"},
     "decisions": {"decision_type": "decision_type", "procedure": "procedure"},
     "infringements": {"split_basis": "split_basis", "start_prec": "prec", "end_prec": "prec", "market_side": "market_side",
                       "end_type": "end_type", **{c: "yesno" for c in ["c_price", "c_quota", "c_allocation", "c_bid", "c_info", "c_tech", "c_product", "c_exclusion"]}},
@@ -313,6 +314,20 @@ for iid in inf.infringement_id:
                 add("error", "participant nace code without a buyer market", "nace", iid, "nace_role", None, "rules v2")
         if iid not in set(ent.infringement_id): add("error", "infringement without entities", "infringements", iid, "", None, "")
 
+# rules of 2026-11-30: every infringement has a conduct tag; cases dates carry a precision
+FL = ["c_price", "c_quota", "c_allocation", "c_bid", "c_info", "c_tech", "c_product", "c_exclusion"]
+for _, r in inf.iterrows():
+    if r.case_id in inuni and not any(str(r[c]) == "1" for c in FL):
+        add("error", "infringement without conduct tag", "infringements", r.infringement_id, "c_*", None, "at least one tag (rule 2026-11-30)")
+if "leniency_prec" in cases.columns:
+    for _, r in cases.iterrows():
+        if r.case_id in excluded: continue
+        for col in ["procedings", "leniency", "inspection"]:
+            if not blank(r[f"{col}_date"]) and blank(r[f"{col}_prec"]):
+                add("error", "date without precision", "cases", r.case_id, f"{col}_prec", None, "")
+            if blank(r[f"{col}_date"]) and not blank(r[f"{col}_prec"]):
+                add("error", "precision without date", "cases", r.case_id, f"{col}_prec", r[f"{col}_prec"], "")
+
 # nace_source vs nace_code_ec
 ec_codes = {r.infringement_id: {c.strip() for c in re.split(r"[,;]", str(r.nace_code_ec or "")) if c.strip()} for _, r in inf.iterrows()}
 for _, r in nace.iterrows():
@@ -494,7 +509,7 @@ for s in SHEETS:
 # notes rule (rules v2: fixed clauses)
 D_ = r"\d{4}(-\d{2}){0,2}"
 CLAUSES = {
-    "notes": [r"^leniency_date redacted", r"^leniency applications not stated", r"^inspection day not stated", r"^source: ", r"^coded from (OJ summary|press releases)",
+    "notes": [r"^leniency_date redacted", r"^leniency_date not stated", r"^leniency applications not stated", r"^source: ", r"^coded from (OJ summary|press releases)",
               r"^conflicting \w+: ", r"^other: "],
     "decision_note": [r"^annulled for ", r"^fine changed for ", r"^amended by (d\d+|C\(\d{4}\) ?\d+) ", r"^replaced by d\d+ ", r"^repeal for ", r"^partial closure for "],
     "inf_notes": [r"^conduct in recitals only: ", r"^liability limited: ", r"^parts: ", r"^time-barred: ", r"^scope conflict: ", r"^other: "],

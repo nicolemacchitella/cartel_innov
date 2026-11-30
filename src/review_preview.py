@@ -31,6 +31,16 @@ assert not os.path.normcase(out_dir).startswith(os.path.normcase(os.path.join(RO
 tag = "_".join(re.search(r"batch(\d+)", os.path.basename(f)).group(0) for f in files) if len(files) < 4 else f"batch01-{re.search(r'batch(\d+)', files[-1]).group(1)}"
 
 wb = openpyxl.load_workbook(WB)
+# columns added by the review (rules of 2026-11-30): new column -> column it follows
+NEWCOLS = {"cases": {"procedings_prec": "procedings_date", "leniency_prec": "leniency_date", "inspection_prec": "inspection_date"}}
+for s_, cols_ in NEWCOLS.items():
+    ws_ = wb[s_]
+    for new_, anchor_ in cols_.items():
+        h_ = [c.value for c in ws_[1]]
+        if new_ in h_: continue
+        j_ = h_.index(anchor_) + 1
+        ws_.insert_cols(j_ + 1)
+        ws_.cell(1, j_ + 1, new_)._style = copy(ws_.cell(1, j_)._style)
 hdr = {s: {c.value: i + 1 for i, c in enumerate(wb[s][1]) if c.value} for s in SHEETS}
 def last_row(ws):
     r = ws.max_row
@@ -96,11 +106,40 @@ for s in SHEETS:
         ws.delete_rows(row)
         nrows[s] -= 1
         marks = [(ms, mr - (1 if ms == s and mr > row else 0), mc, fl, cm) for ms, mr, mc, fl, cm in marks if not (ms == s and mr == row)]
-# added rows at the end of each sheet
+# added rows go to their rightful place: after the last row of the same case / infringement / group, or where the
+# case belongs in the cases-sheet order when the sheet has no row of that case yet
+case_order = [str(wb["cases"].cell(r_, hdr["cases"]["case_id"]).value) for r_ in range(2, nrows["cases"] + 1)]
+def rowcase(s, r_):
+    ws_ = wb[s]
+    if "case_id" in hdr[s]: return str(ws_.cell(r_, hdr[s]["case_id"]).value)
+    return str(ws_.cell(r_, hdr[s]["infringement_id"]).value).split("_")[0]
+def target(s, rec):
+    ws_ = wb[s]; cid = str(rec.get("case_id") or str(rec.get("infringement_id", "")).split("_")[0])
+    levels = [("case_id",), ("case_id", "infringement_id"), ("case_id", "infringement_id", "group_id")]
+    best = None
+    for lv in levels:
+        cols_ = [c for c in lv if c in hdr[s] or c == "case_id"]
+        hit = None
+        for r_ in range(2, nrows[s] + 1):
+            ok = rowcase(s, r_) == cid
+            for c in cols_[1:]:
+                ok = ok and str(ws_.cell(r_, hdr[s][c]).value) == str(rec.get(c))
+            if ok: hit = r_
+        if hit: best = hit
+        else: break
+    if best: return best + 1
+    later = case_order[case_order.index(cid) + 1:] if cid in case_order else []
+    for r_ in range(2, nrows[s] + 1):
+        if rowcase(s, r_) in later: return r_
+    return nrows[s] + 1
 for s in SHEETS:
     ws = wb[s]
     for r, b in adds[s]:
-        nrows[s] += 1; row = nrows[s]
+        row = target(s, r)
+        if row <= nrows[s]:
+            ws.insert_rows(row)
+            marks = [(ms, mr + (1 if ms == s and mr >= row else 0), mc, fl, cm) for ms, mr, mc, fl, cm in marks]
+        nrows[s] += 1
         for col, j in hdr[s].items():
             c = ws.cell(row, j, conv(s, col, r.get(col)))
             c.number_format, c.font, c.alignment = (copy(x) for x in fmt[s, col])

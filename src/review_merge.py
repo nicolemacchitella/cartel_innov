@@ -68,9 +68,10 @@ for cid in cases:
             rows = find(s, r.key)
             if len(rows) != 1:
                 problems.append(f"{tag}: key {r.key} matches {len(rows)} rows in {s}"); continue
-            if r.column not in x[s].columns:
+            NEWCOLS = {"cases": {"procedings_prec", "leniency_prec", "inspection_prec"}}  # columns added by the review (2026-11-30)
+            if r.column not in x[s].columns and r.column not in NEWCOLS.get(s, set()):
                 problems.append(f"{tag}: unknown column {r.column}"); continue
-            cur = cl(x[s].at[rows[0], r.column])
+            cur = cl(x[s].at[rows[0], r.column]) if r.column in x[s].columns else ""
             if cur != cl(r.old_value):
                 problems.append(f"{tag}: old_value mismatch in {s}.{r.column} [{r.key}]: v12 '{cur[:80]}' vs csv '{r.old_value[:80]}'")
             edits.append(dict(sheet=s, key=r.key, xlsx_row=rows[0] + 2, column=r.column, old_value=cur, new_value=r.new_value,
