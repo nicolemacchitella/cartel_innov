@@ -194,6 +194,9 @@ for s in SHEETS:
     for r_ in range(2, nrows[s] + 2): wb[s].cell(r_, TRACK[s]).value = None
 log_adds = [r for r in log if r[1] in ("add", "delete")]
 
+for s in SHEETS:  # freeze only the header row (v12 had panes frozen deep in some sheets); no filters on data sheets
+    wb[s].freeze_panes = "B2" if s == "entities" else "A2"
+    wb[s].auto_filter.ref = None
 # clean copy first, then the highlighted one
 base = os.path.join(out_dir, f"v12_reviewed_{tag}")
 wb.save(base + "_clean.xlsx")
@@ -210,11 +213,9 @@ ds.append(["sheet", "v12_row", "reason", "batch"] + [f"col{i}" for i in range(1,
 for r in delsheet:
     ds.append(r)
     for c in ds[ds.max_row]: c.fill = RED
-for w in (lg, ds):
+for w in (lg, ds):  # filters only on the two log sheets (openpyxl writes the hidden _FilterDatabase name)
     w.freeze_panes = "A2"; w.auto_filter.ref = w.dimensions
     for c in w[1]: c.font = Font(bold=True)
-for s in SHEETS:  # filter on all data sheets so changed rows can be filtered by colour
-    wb[s].auto_filter.ref = f"A1:{openpyxl.utils.get_column_letter(len(hdr[s]))}{nrows[s]}"
 wb.save(base + "_highlight.xlsx")
 print(base + "_highlight.xlsx"); print(base + "_clean.xlsx")
 print({s: nrows[s] - 1 for s in SHEETS}, "| net changed cells", len(net), "| batch edits", sum(1 for r in log if r[1] == "edit"), "| adds", sum(len(v) for v in adds.values()),
